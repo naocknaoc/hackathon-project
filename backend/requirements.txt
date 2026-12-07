@@ -1,2 +1,9 @@
 fastapi
 uvicorn
+pydantic
+python-dotenv
+google-genai
+scikit-learn
+joblib
+pandas
+pg8000

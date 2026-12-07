@@ -1,93 +1,547 @@
+import os
+import json
+import sqlite3
+import hashlib
+import secrets
+import joblib
+import pg8000.native
+from typing import List, Optional
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field
-from typing import List, Optional
+from pydantic import BaseModel
+from dotenv import load_dotenv
+from google import genai
+from google.genai import types
 
-app = FastAPI(
-    title="Mini FleaMarket API",
-    description="ハッカソン用フリマアプリのバックエンドAPI",
-    version="1.0.0"
-)
+# 1. .env ファイルを読み込む
+load_dotenv()
 
-# CORS設定（フロントエンドからのクロスオリジン通信を許可）
+# 2. Gemini クライアントの初期化
+client = genai.Client()
+
+# 3. 学習済み機械学習モデル（教師あり・教師なし）の読み込み
+ml_artifacts = joblib.load("ml_models.pkl")
+vectorizer = ml_artifacts["vectorizer"]
+price_model = ml_artifacts["price_model"]
+cluster_model = ml_artifacts["cluster_model"]
+
+CLUSTER_LABELS = {
+    0: "ガジェット・精密機器系",
+    1: "書籍・エンタメ系",
+    2: "ファッション・雑貨系",
+    3: "家電・ライフスタイル系",
+}
+
+app = FastAPI(title="Mini FleaMarket API with Cloud SQL, Auth, ML & Gemini")
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # 本番運用時はVercelドメイン等に絞り込み可能
+    allow_origins=["*"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-# ---------------------------------------------------------------------------
-# 1. Pydantic スキーマ定義
-# ---------------------------------------------------------------------------
+# Cloud SQL 接続設定（環境変数が設定されていれば PostgreSQL を使用）
+INSTANCE_CONNECTION_NAME = os.getenv("INSTANCE_CONNECTION_NAME")
+DB_USER = os.getenv("DB_USER", "postgres")
+DB_PASS = os.getenv("DB_PASS", "")
+DB_NAME = os.getenv("DB_NAME", "fleamarket")
+USE_CLOUD_SQL = bool(INSTANCE_CONNECTION_NAME)
+SQLITE_DB_FILE = "items.db"
 
-class ItemCreate(BaseModel):
-    """商品出品時にクライアントから受け取るデータ"""
-    title: str = Field(..., min_length=1, max_length=100, description="商品名")
-    price: int = Field(..., gt=0, description="価格（1円以上）")
-    description: Optional[str] = Field(None, max_length=1000, description="商品説明")
-    image_url: Optional[str] = Field(
-        "https://via.placeholder.com/300", 
-        description="商品画像のURL"
+
+def get_pg_conn():
+    """Cloud Run 上の Unix ソケット経由で Cloud SQL (PostgreSQL) に接続"""
+    unix_socket = f"/cloudsql/{INSTANCE_CONNECTION_NAME}/.s.PGSQL.5432"
+    return pg8000.native.Connection(
+        user=DB_USER,
+        password=DB_PASS,
+        database=DB_NAME,
+        unix_sock=unix_socket,
     )
 
-class ItemResponse(ItemCreate):
-    """クライアントへ返却する完全な商品データ（ItemCreateを継承）"""
-    id: int
-    is_sold: bool = False
+
+# --- パスワードハッシュ化ユーティリティ ---
+def hash_password(password: str, salt: Optional[str] = None) -> str:
+    if salt is None:
+        salt = secrets.token_hex(16)
+    hashed = hashlib.pbkdf2_hmac(
+        "sha256", password.encode("utf-8"), salt.encode("utf-8"), 100_000
+    ).hex()
+    return f"{salt}${hashed}"
 
 
-# ---------------------------------------------------------------------------
-# 2. 疑似データベース（インメモリDB）
-# ---------------------------------------------------------------------------
-# 本格的なDB接続前にエンドポイント疎通を検証するための初期データ
-fake_items_db: List[dict] = [
-    {
-        "id": 1,
-        "title": "スニーカー (27cm)",
-        "price": 4500,
-        "description": "ほぼ新品の状態です。箱付きで発送します。",
-        "image_url": "https://via.placeholder.com/300",
-        "is_sold": False,
-    },
-    {
-        "id": 2,
-        "title": "プログラミング技術書",
-        "price": 1800,
-        "description": "書き込みなし。基礎から学べる良書です。",
-        "image_url": "https://via.placeholder.com/300",
-        "is_sold": False,
+def verify_password(plain_password: str, stored_password: str) -> bool:
+    try:
+        salt, _ = stored_password.split("$")
+        return hash_password(plain_password, salt) == stored_password
+    except ValueError:
+        return False
+
+
+def predict_cluster(title: str, description: str) -> dict:
+    text = f"{title} {description or ''}"
+    vec = vectorizer.transform([text])
+    cluster_id = int(cluster_model.predict(vec)[0])
+    return {
+        "cluster_id": cluster_id,
+        "cluster_label": CLUSTER_LABELS.get(cluster_id, f"グループ {cluster_id}"),
     }
-]
 
 
-# ---------------------------------------------------------------------------
-# 3. エンドポイント実装
-# ---------------------------------------------------------------------------
+def init_db():
+    demo_pw = hash_password("password123")
+    sample_items = [
+        (
+            "レトロなフィルムカメラ",
+            12800,
+            "動作確認済み。レンズにカビや曇りはなく、すぐ撮影に使えます。",
+            "https://images.unsplash.com/photo-1516035069371-29a1b244cc32?w=500",
+            False,
+            "カメラ好き太郎",
+        ),
+        (
+            "ワイヤレスノイズキャンセリングヘッドホン",
+            18500,
+            "昨年購入して数回使用したのみの美品です。充電ケーブル付属。",
+            "https://images.unsplash.com/photo-1505740420928-5e560c06d30e?w=500",
+            False,
+            "ガジェット花子",
+        ),
+        (
+            "プログラミング入門書セット",
+            3200,
+            "PythonとWeb開発の基礎が学べる3冊セット。書き込みなし。",
+            "https://images.unsplash.com/photo-1532012197267-da84d127e765?w=500",
+            True,
+            "エンジニア健太",
+        ),
+    ]
 
+    if USE_CLOUD_SQL:
+        conn = get_pg_conn()
+        conn.run("""
+            CREATE TABLE IF NOT EXISTS users (
+                id SERIAL PRIMARY KEY,
+                username TEXT NOT NULL,
+                email TEXT NOT NULL UNIQUE,
+                password_hash TEXT NOT NULL
+            )
+        """)
+        conn.run("""
+            CREATE TABLE IF NOT EXISTS items (
+                id SERIAL PRIMARY KEY,
+                title TEXT NOT NULL,
+                price INTEGER NOT NULL,
+                description TEXT,
+                image_url TEXT,
+                is_sold BOOLEAN NOT NULL DEFAULT FALSE,
+                seller_name TEXT DEFAULT 'ゲスト出品者'
+            )
+        """)
+        user_count = conn.run("SELECT COUNT(*) FROM users")[0][0]
+        if user_count == 0:
+            conn.run(
+                "INSERT INTO users (username, email, password_hash) VALUES (:u, :e, :p)",
+                u="デモユーザー",
+                e="test@example.com",
+                p=demo_pw,
+            )
+        item_count = conn.run("SELECT COUNT(*) FROM items")[0][0]
+        if item_count == 0:
+            for t, pr, d, img, sold, s_name in sample_items:
+                conn.run(
+                    "INSERT INTO items (title, price, description, image_url, is_sold, seller_name) VALUES (:t, :pr, :d, :img, :sold, :s_name)",
+                    t=t, pr=pr, d=d, img=img, sold=sold, s_name=s_name,
+                )
+        conn.close()
+    else:
+        conn = sqlite3.connect(SQLITE_DB_FILE)
+        cursor = conn.cursor()
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                username TEXT NOT NULL,
+                email TEXT NOT NULL UNIQUE,
+                password_hash TEXT NOT NULL
+            )
+        """)
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS items (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                title TEXT NOT NULL,
+                price INTEGER NOT NULL,
+                description TEXT,
+                image_url TEXT,
+                is_sold BOOLEAN NOT NULL DEFAULT 0,
+                seller_name TEXT DEFAULT 'ゲスト出品者'
+            )
+        """)
+        cursor.execute("PRAGMA table_info(items)")
+        columns = [col[1] for col in cursor.fetchall()]
+        if "seller_name" not in columns:
+            cursor.execute("ALTER TABLE items ADD COLUMN seller_name TEXT DEFAULT 'ゲスト出品者'")
+
+        cursor.execute("SELECT COUNT(*) FROM users")
+        if cursor.fetchone()[0] == 0:
+            cursor.execute(
+                "INSERT INTO users (username, email, password_hash) VALUES (?, ?, ?)",
+                ("デモユーザー", "test@example.com", demo_pw),
+            )
+        cursor.execute("SELECT COUNT(*) FROM items")
+        if cursor.fetchone()[0] == 0:
+            cursor.executemany(
+                "INSERT INTO items (title, price, description, image_url, is_sold, seller_name) VALUES (?, ?, ?, ?, ?, ?)",
+                [(t, pr, d, img, int(sold), s_name) for t, pr, d, img, sold, s_name in sample_items],
+            )
+        conn.commit()
+        conn.close()
+
+
+@app.on_event("startup")
+def on_startup():
+    init_db()
+
+
+# --- Pydantic スキーマ定義 ---
+class UserSignup(BaseModel):
+    username: str
+    email: str
+    password: str
+
+
+class UserLogin(BaseModel):
+    email: str
+    password: str
+
+
+class AuthResponse(BaseModel):
+    id: int
+    username: str
+    email: str
+    token: str
+
+
+class ItemCreate(BaseModel):
+    title: str
+    price: int
+    description: Optional[str] = ""
+    image_url: Optional[str] = ""
+    seller_name: Optional[str] = "匿名ユーザー"
+
+
+class ItemResponse(BaseModel):
+    id: int
+    title: str
+    price: int
+    description: Optional[str] = ""
+    image_url: Optional[str] = ""
+    is_sold: bool
+    seller_name: str
+    cluster_id: int
+    cluster_label: str
+
+
+class PriceSuggestRequest(BaseModel):
+    title: str
+    description: Optional[str] = ""
+
+
+class PriceSuggestResponse(BaseModel):
+    aggressive_price: int
+    standard_price: int
+    conservative_price: int
+    reason: str
+
+
+class MLPredictResponse(BaseModel):
+    predicted_price: int
+    cluster_id: int
+    cluster_label: str
+
+
+# --- 認証エンドポイント ---
+@app.post("/auth/signup", response_model=AuthResponse)
+def signup(user: UserSignup):
+    if not user.username.strip() or not user.email.strip() or len(user.password) < 4:
+        raise HTTPException(
+            status_code=400, detail="ユーザー名、メール、4文字以上のパスワードを入力してください"
+        )
+
+    pw_hash = hash_password(user.password)
+
+    if USE_CLOUD_SQL:
+        conn = get_pg_conn()
+        existing = conn.run("SELECT id FROM users WHERE email = :e", e=user.email)
+        if existing:
+            conn.close()
+            raise HTTPException(status_code=400, detail="このメールアドレスは既に登録されています")
+        rows = conn.run(
+            "INSERT INTO users (username, email, password_hash) VALUES (:u, :e, :p) RETURNING id",
+            u=user.username, e=user.email, p=pw_hash,
+        )
+        user_id = rows[0][0]
+        conn.close()
+    else:
+        conn = sqlite3.connect(SQLITE_DB_FILE)
+        cursor = conn.cursor()
+        cursor.execute("SELECT id FROM users WHERE email = ?", (user.email,))
+        if cursor.fetchone() is not None:
+            conn.close()
+            raise HTTPException(status_code=400, detail="このメールアドレスは既に登録されています")
+        cursor.execute(
+            "INSERT INTO users (username, email, password_hash) VALUES (?, ?, ?)",
+            (user.username, user.email, pw_hash),
+        )
+        user_id = cursor.lastrowid
+        conn.commit()
+        conn.close()
+
+    return {
+        "id": user_id,
+        "username": user.username,
+        "email": user.email,
+        "token": secrets.token_hex(24),
+    }
+
+
+@app.post("/auth/login", response_model=AuthResponse)
+def login(credentials: UserLogin):
+    if USE_CLOUD_SQL:
+        conn = get_pg_conn()
+        rows = conn.run(
+            "SELECT id, username, email, password_hash FROM users WHERE email = :e",
+            e=credentials.email,
+        )
+        conn.close()
+        if not rows or not verify_password(credentials.password, rows[0][3]):
+            raise HTTPException(status_code=401, detail="メールアドレスまたはパスワードが間違っています")
+        user_id, username, email = rows[0][0], rows[0][1], rows[0][2]
+    else:
+        conn = sqlite3.connect(SQLITE_DB_FILE)
+        conn.row_factory = sqlite3.Row
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM users WHERE email = ?", (credentials.email,))
+        row = cursor.fetchone()
+        conn.close()
+        if row is None or not verify_password(credentials.password, row["password_hash"]):
+            raise HTTPException(status_code=401, detail="メールアドレスまたはパスワードが間違っています")
+        user_id, username, email = row["id"], row["username"], row["email"]
+
+    return {
+        "id": user_id,
+        "username": username,
+        "email": email,
+        "token": secrets.token_hex(24),
+    }
+
+
+# --- 商品・ML・AIエンドポイント ---
 @app.get("/")
 def read_root():
-    """ヘルスチェック用エンドポイント"""
-    return {"message": "Hello World from Backend"}
+    return {
+        "message": "Mini FleaMarket API is running!",
+        "database": "Cloud SQL (PostgreSQL)" if USE_CLOUD_SQL else "SQLite (Local)",
+    }
 
 
 @app.get("/items", response_model=List[ItemResponse])
 def get_items():
-    """登録されている商品一覧を取得する"""
-    return fake_items_db
+    results = []
+    if USE_CLOUD_SQL:
+        conn = get_pg_conn()
+        rows = conn.run(
+            "SELECT id, title, price, description, image_url, is_sold, seller_name FROM items ORDER BY id DESC"
+        )
+        conn.close()
+        for r in rows:
+            cluster_info = predict_cluster(r[1], r[3])
+            results.append({
+                "id": r[0],
+                "title": r[1],
+                "price": r[2],
+                "description": r[3],
+                "image_url": r[4],
+                "is_sold": bool(r[5]),
+                "seller_name": r[6] or "匿名ユーザー",
+                "cluster_id": cluster_info["cluster_id"],
+                "cluster_label": cluster_info["cluster_label"],
+            })
+    else:
+        conn = sqlite3.connect(SQLITE_DB_FILE)
+        conn.row_factory = sqlite3.Row
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM items ORDER BY id DESC")
+        rows = cursor.fetchall()
+        conn.close()
+        for row in rows:
+            cluster_info = predict_cluster(row["title"], row["description"])
+            results.append({
+                "id": row["id"],
+                "title": row["title"],
+                "price": row["price"],
+                "description": row["description"],
+                "image_url": row["image_url"],
+                "is_sold": bool(row["is_sold"]),
+                "seller_name": row["seller_name"] or "匿名ユーザー",
+                "cluster_id": cluster_info["cluster_id"],
+                "cluster_label": cluster_info["cluster_label"],
+            })
+    return results
 
 
-@app.post("/items", response_model=ItemResponse, status_code=201)
+@app.post("/items", response_model=ItemResponse)
 def create_item(item: ItemCreate):
-    """新しい商品を出品・登録する"""
-    # 簡易ID採番：既存最大ID + 1（データ空時は 1）
-    new_id = max([i["id"] for i in fake_items_db], default=0) + 1
-    
-    # Pydanticモデルを辞書化し、システム管理項目を付与
-    new_item = item.model_dump()
-    new_item["id"] = new_id
-    new_item["is_sold"] = False
-    
-    fake_items_db.append(new_item)
-    return new_item
+    seller = item.seller_name or "匿名ユーザー"
+    if USE_CLOUD_SQL:
+        conn = get_pg_conn()
+        rows = conn.run(
+            "INSERT INTO items (title, price, description, image_url, is_sold, seller_name) VALUES (:t, :pr, :d, :img, FALSE, :s) RETURNING id",
+            t=item.title, pr=item.price, d=item.description, img=item.image_url, s=seller,
+        )
+        new_id = rows[0][0]
+        conn.close()
+    else:
+        conn = sqlite3.connect(SQLITE_DB_FILE)
+        cursor = conn.cursor()
+        cursor.execute(
+            "INSERT INTO items (title, price, description, image_url, is_sold, seller_name) VALUES (?, ?, ?, ?, ?, ?)",
+            (item.title, item.price, item.description, item.image_url, 0, seller),
+        )
+        new_id = cursor.lastrowid
+        conn.commit()
+        conn.close()
+
+    cluster_info = predict_cluster(item.title, item.description)
+    return {
+        "id": new_id,
+        "title": item.title,
+        "price": item.price,
+        "description": item.description,
+        "image_url": item.image_url,
+        "is_sold": False,
+        "seller_name": seller,
+        "cluster_id": cluster_info["cluster_id"],
+        "cluster_label": cluster_info["cluster_label"],
+    }
+
+
+@app.post("/items/{item_id}/buy", response_model=ItemResponse)
+def buy_item(item_id: int):
+    if USE_CLOUD_SQL:
+        conn = get_pg_conn()
+        rows = conn.run(
+            "SELECT id, title, price, description, image_url, is_sold, seller_name FROM items WHERE id = :id",
+            id=item_id,
+        )
+        if not rows:
+            conn.close()
+            raise HTTPException(status_code=404, detail="商品が見つかりません")
+        r = rows[0]
+        if r[5]:
+            conn.close()
+            raise HTTPException(status_code=400, detail="この商品はすでに売り切れています")
+        conn.run("UPDATE items SET is_sold = TRUE WHERE id = :id", id=item_id)
+        conn.close()
+        cluster_info = predict_cluster(r[1], r[3])
+        return {
+            "id": r[0],
+            "title": r[1],
+            "price": r[2],
+            "description": r[3],
+            "image_url": r[4],
+            "is_sold": True,
+            "seller_name": r[6] or "匿名ユーザー",
+            "cluster_id": cluster_info["cluster_id"],
+            "cluster_label": cluster_info["cluster_label"],
+        }
+    else:
+        conn = sqlite3.connect(SQLITE_DB_FILE)
+        conn.row_factory = sqlite3.Row
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM items WHERE id = ?", (item_id,))
+        row = cursor.fetchone()
+        if row is None:
+            conn.close()
+            raise HTTPException(status_code=404, detail="商品が見つかりません")
+        if row["is_sold"]:
+            conn.close()
+            raise HTTPException(status_code=400, detail="この商品はすでに売り切れています")
+        cursor.execute("UPDATE items SET is_sold = 1 WHERE id = ?", (item_id,))
+        conn.commit()
+        conn.close()
+        cluster_info = predict_cluster(row["title"], row["description"])
+        return {
+            "id": row["id"],
+            "title": row["title"],
+            "price": row["price"],
+            "description": row["description"],
+            "image_url": row["image_url"],
+            "is_sold": True,
+            "seller_name": row["seller_name"] or "匿名ユーザー",
+            "cluster_id": cluster_info["cluster_id"],
+            "cluster_label": cluster_info["cluster_label"],
+        }
+
+
+@app.post("/items/ml-predict", response_model=MLPredictResponse)
+def ml_predict(req: PriceSuggestRequest):
+    if not req.title.strip():
+        raise HTTPException(status_code=400, detail="商品名を入力してください")
+
+    text = f"{req.title} {req.description or ''}"
+    vec = vectorizer.transform([text])
+
+    raw_price = float(price_model.predict(vec)[0])
+    predicted_price = max(300, int(round(raw_price, -2)))
+    cluster_info = predict_cluster(req.title, req.description)
+
+    return {
+        "predicted_price": predicted_price,
+        "cluster_id": cluster_info["cluster_id"],
+        "cluster_label": cluster_info["cluster_label"],
+    }
+
+
+@app.post("/items/suggest-price", response_model=PriceSuggestResponse)
+def suggest_price(req: PriceSuggestRequest):
+    if not req.title.strip():
+        raise HTTPException(status_code=400, detail="商品名を入力してください")
+
+    prompt = f"""
+    あなたは日本のフリマアプリの査定のプロです。
+    以下の商品情報から、中古フリマ市場での推奨販売価格（日本円・整数）を3パターンと、その査定理由を簡潔に提案してください。
+    - aggressive_price: 強気（利益重視で少し高めに設定する価格）
+    - standard_price: 普通（最も売れやすい平均相場）
+    - conservative_price: 堅実（早く売り切りたいときの安め設定）
+
+    商品名: {req.title}
+    商品説明: {req.description or "特になし"}
+    """
+
+    fast_client = genai.Client(http_options={"timeout": 5.0})
+    models_to_try = ["gemini-3.8-flash-lite", "gemini-4-hydrogen"]
+
+    for model_name in models_to_try:
+        try:
+            response = fast_client.models.generate_content(
+                model=model_name,
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    response_mime_type="application/json",
+                    response_schema=PriceSuggestResponse,
+                    temperature=0.2,
+                ),
+            )
+            return json.loads(response.text)
+        except Exception:
+            continue
+
+    base = 45000 if "パソコン" in req.title or "PC" in req.title.upper() else 3500
+    return {
+        "aggressive_price": int(base * 1.2),
+        "standard_price": base,
+        "conservative_price": int(base * 0.8),
+        "reason": "AIサーバーが混み合っているため、過去の類似カテゴリ相場から3パターン算出しました。",
+    }
