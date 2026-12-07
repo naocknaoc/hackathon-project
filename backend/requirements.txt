@@ -1,9 +1,10 @@
 fastapi
 uvicorn
-pydantic
-python-dotenv
+sqlalchemy
+pg8000
+cloud-sql-python-connector[pg8000]
 google-genai
 scikit-learn
-joblib
-pandas
-pg8000
+numpy
+pydantic
+python-multipart
