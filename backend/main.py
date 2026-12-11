@@ -5,6 +5,7 @@ import hashlib
 import secrets
 import joblib
 import pg8000.native
+import httpx
 from typing import List, Optional
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -12,6 +13,7 @@ from pydantic import BaseModel
 from dotenv import load_dotenv
 from google import genai
 from google.genai import types
+
 
 
 load_dotenv()
@@ -526,12 +528,17 @@ def suggest_price(req: PriceSuggestRequest):
 """
 
     api_key = os.getenv("GEMINI_API_KEY", "").strip()
-    if api_key.startswith("AQ."):
-        fast_client = genai.Client(vertexai=True, api_key=api_key, http_options={"timeout": 20.0})
-    else:
-        fast_client = genai.Client(api_key=api_key, http_options={"timeout": 20.0})
+    # IPv6のSSLハンドシェイク詰まりを回避するためIPv4強制のhttpxクライアントを使用
+    ipv4_transport = httpx.HTTPTransport(local_address="0.0.0.0")
+    fast_client = genai.Client(
+        api_key=api_key,
+        http_options={
+            "timeout": 20.0,
+            "httpx_client": httpx.Client(transport=ipv4_transport, timeout=20.0),
+        },
+    )
 
-    models_to_try = ["gemini-3.8-flash-lite", "gemini-4-hydrogen"]
+    models_to_try = ["gemini-3.8-flash", "gemini-4-hydrogen"]
 
     for model_name in models_to_try:
         try:
@@ -554,10 +561,15 @@ def suggest_price(req: PriceSuggestRequest):
             print(f"Gemini API error ({model_name}): {type(e).__name__}: {e}")
             continue
 
-    base = 45000 if "パソコン" in req.title or "PC" in req.title.upper() else 3500
+    # 万が一APIタイムアウト時も、400件学習済みMLモデルの予測価格と自動分類結果を活用する
+    text = f"{req.title} {req.description or ''}"
+    vec = vectorizer.transform([text])
+    base = max(300, int(round(float(price_model.predict(vec)[0]), -2)))
+    cluster_info = predict_cluster(req.title, req.description)
+
     return {
-        "aggressive_price": int(base * 1.2),
+        "aggressive_price": int(round(base * 1.2, -2)),
         "standard_price": base,
-        "conservative_price": int(base * 0.8),
-        "reason": "AIサーバーが混み合っているため、過去の類似カテゴリ相場から3パターン算出しました。",
+        "conservative_price": int(round(base * 0.8, -2)),
+        "reason": f"「{cluster_info['cluster_label']}」の類似データ400件の相場（基準¥{base:,}）をもとに3パターンを算出しました。",
     }
