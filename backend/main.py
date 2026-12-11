@@ -510,17 +510,27 @@ def suggest_price(req: PriceSuggestRequest):
         raise HTTPException(status_code=400, detail="商品名を入力してください")
 
     prompt = f"""
-    あなたは日本のフリマアプリの査定のプロです。
-    以下の商品情報から、中古フリマ市場での推奨販売価格（日本円・整数）を3パターンと、その査定理由を簡潔に提案してください。
-    - aggressive_price: 強気（利益重視で少し高めに設定する価格）
-    - standard_price: 普通（最も売れやすい平均相場）
-    - conservative_price: 堅実（早く売り切りたいときの安め設定）
+あなたは日本のフリマアプリの査定のプロです。
+以下の商品情報から、中古フリマ市場での推奨販売価格（日本円・整数）を3パターンと、その査定理由（40文字以内）をJSON形式で提案してください。
 
-    商品名: {req.title}
-    商品説明: {req.description or "特になし"}
-    """
+- aggressive_price: 強気（利益重視で少し高めに設定する価格）
+- standard_price: 普通（最も売れやすい平均相場）
+- conservative_price: 堅実（早く売り切りたいときの安め設定）
+- reason: 査定理由の短いコメント
 
-    fast_client = genai.Client(http_options={"timeout": 15.0})
+商品名: {req.title}
+商品説明: {req.description or "特になし"}
+
+出力JSON形式:
+{{"aggressive_price": 整数, "standard_price": 整数, "conservative_price": 整数, "reason": "文字列"}}
+"""
+
+    api_key = os.getenv("GEMINI_API_KEY", "").strip()
+    if api_key.startswith("AQ."):
+        fast_client = genai.Client(vertexai=True, api_key=api_key, http_options={"timeout": 20.0})
+    else:
+        fast_client = genai.Client(api_key=api_key, http_options={"timeout": 20.0})
+
     models_to_try = ["gemini-3.8-flash-lite", "gemini-4-hydrogen"]
 
     for model_name in models_to_try:
@@ -530,12 +540,18 @@ def suggest_price(req: PriceSuggestRequest):
                 contents=prompt,
                 config=types.GenerateContentConfig(
                     response_mime_type="application/json",
-                    response_schema=PriceSuggestResponse,
                     temperature=0.2,
                 ),
             )
-            return json.loads(response.text)
-        except Exception:
+            data = json.loads(response.text)
+            return {
+                "aggressive_price": int(data["aggressive_price"]),
+                "standard_price": int(data["standard_price"]),
+                "conservative_price": int(data["conservative_price"]),
+                "reason": str(data["reason"]),
+            }
+        except Exception as e:
+            print(f"Gemini API error ({model_name}): {type(e).__name__}: {e}")
             continue
 
     base = 45000 if "パソコン" in req.title or "PC" in req.title.upper() else 3500
