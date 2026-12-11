@@ -485,7 +485,7 @@ export default function Home() {
 
               {authMode === "login" && (
                 <p className="text-[11px] text-gray-500 bg-gray-50 p-2 rounded">
-                  💡 デモ用アカウント: <br />
+                  デモ用アカウント: <br />
                   メール: <code>test@example.com</code> / PW: <code>password123</code>
                 </p>
               )}
@@ -550,7 +550,7 @@ export default function Home() {
                       disabled={isMlPredicting}
                       className="text-xs bg-emerald-100 text-emerald-800 px-2.5 py-1 rounded-md font-semibold hover:bg-emerald-200 transition disabled:opacity-50"
                     >
-                      {isMlPredicting ? "予測中..." : "📊 ML相場予測"}
+                      {isMlPredicting ? "予測中..." : "ML相場予測"}
                     </button>
                     <button
                       type="button"
@@ -558,7 +558,7 @@ export default function Home() {
                       disabled={isSuggesting}
                       className="text-xs bg-purple-100 text-purple-700 px-2.5 py-1 rounded-md font-semibold hover:bg-purple-200 transition disabled:opacity-50"
                     >
-                      {isSuggesting ? "査定中..." : "✨ AI3モード査定"}
+                      {isSuggesting ? "査定中..." : "AI3モード査定"}
                     </button>
                   </div>
                 </div>
@@ -574,10 +574,10 @@ export default function Home() {
                 {mlResult && (
                   <div className="mt-2 bg-emerald-50 border border-emerald-200 p-2.5 rounded-lg text-xs text-emerald-900 space-y-1">
                     <p className="font-bold">
-                      📊 教師あり学習（Ridge回帰）予測価格: ¥{mlResult.predicted_price.toLocaleString()}
+                      教師あり学習（Ridge回帰）予測価格: ¥{mlResult.predicted_price.toLocaleString()}
                     </p>
                     <p>
-                      🏷️ 教師なし学習（K-Means）自動分類: <span className="font-semibold">{mlResult.cluster_label}</span>
+                      教師なし学習（K-Means）自動分類: <span className="font-semibold">{mlResult.cluster_label}</span>
                     </p>
                   </div>
                 )}
@@ -590,7 +590,7 @@ export default function Home() {
                         onClick={() => setPrice(String(suggestedPrices.aggressive))}
                         className="bg-white border border-purple-200 hover:bg-purple-100 text-purple-800 rounded p-1.5 text-center transition"
                       >
-                        <div className="text-[10px] font-bold">🔥 強気</div>
+                        <div className="text-[10px] font-bold"> 強気</div>
                         <div className="text-xs font-bold">¥{suggestedPrices.aggressive.toLocaleString()}</div>
                       </button>
                       <button
@@ -598,7 +598,7 @@ export default function Home() {
                         onClick={() => setPrice(String(suggestedPrices.standard))}
                         className="bg-white border border-purple-200 hover:bg-purple-100 text-purple-800 rounded p-1.5 text-center transition"
                       >
-                        <div className="text-[10px] font-bold">⚖️ 普通</div>
+                        <div className="text-[10px] font-bold">普通</div>
                         <div className="text-xs font-bold">¥{suggestedPrices.standard.toLocaleString()}</div>
                       </button>
                       <button
@@ -606,12 +606,12 @@ export default function Home() {
                         onClick={() => setPrice(String(suggestedPrices.conservative))}
                         className="bg-white border border-purple-200 hover:bg-purple-100 text-purple-800 rounded p-1.5 text-center transition"
                       >
-                        <div className="text-[10px] font-bold">🛡️ 堅実</div>
+                        <div className="text-[10px] font-bold">堅実</div>
                         <div className="text-xs font-bold">¥{suggestedPrices.conservative.toLocaleString()}</div>
                       </button>
                     </div>
                     {aiReason && (
-                      <p className="text-xs text-purple-700">💡 AI査定: {aiReason}</p>
+                      <p className="text-xs text-purple-700"> AI査定: {aiReason}</p>
                     )}
                   </div>
                 )}
