@@ -520,7 +520,7 @@ def suggest_price(req: PriceSuggestRequest):
     商品説明: {req.description or "特になし"}
     """
 
-    fast_client = genai.Client(http_options={"timeout": 5.0})
+    fast_client = genai.Client(http_options={"timeout": 15.0})
     models_to_try = ["gemini-3.8-flash-lite", "gemini-4-hydrogen"]
 
     for model_name in models_to_try:
