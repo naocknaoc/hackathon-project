@@ -13,13 +13,13 @@ from dotenv import load_dotenv
 from google import genai
 from google.genai import types
 
-# 1. .env ファイルを読み込む
+
 load_dotenv()
 
-# 2. Gemini クライアントの初期化
+
 client = genai.Client()
 
-# 3. 学習済み機械学習モデル（教師あり・教師なし）の読み込み
+
 ml_artifacts = joblib.load("ml_models.pkl")
 vectorizer = ml_artifacts["vectorizer"]
 price_model = ml_artifacts["price_model"]
@@ -62,7 +62,7 @@ def get_pg_conn():
     )
 
 
-# --- パスワードハッシュ化ユーティリティ ---
+
 def hash_password(password: str, salt: Optional[str] = None) -> str:
     if salt is None:
         salt = secrets.token_hex(16)
@@ -204,7 +204,7 @@ def on_startup():
     init_db()
 
 
-# --- Pydantic スキーマ定義 ---
+
 class UserSignup(BaseModel):
     username: str
     email: str
