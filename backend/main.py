@@ -5,7 +5,6 @@ import hashlib
 import secrets
 import joblib
 import pg8000.native
-import httpx
 from typing import List, Optional
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -528,17 +527,8 @@ def suggest_price(req: PriceSuggestRequest):
 """
 
     api_key = os.getenv("GEMINI_API_KEY", "").strip()
-    # IPv6のSSLハンドシェイク詰まりを回避するためIPv4強制のhttpxクライアントを使用
-    ipv4_transport = httpx.HTTPTransport(local_address="0.0.0.0")
-    fast_client = genai.Client(
-        api_key=api_key,
-        http_options={
-            "timeout": 20.0,
-            "httpx_client": httpx.Client(transport=ipv4_transport, timeout=20.0),
-        },
-    )
-
-    models_to_try = ["gemini-3.8-flash", "gemini-4-hydrogen"]
+    fast_client = genai.Client(api_key=api_key, http_options={"timeout": 20.0})
+    models_to_try = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-2.5-flash-lite"]
 
     for model_name in models_to_try:
         try:
